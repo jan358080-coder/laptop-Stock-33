@@ -1,0 +1,290 @@
+<script>
+    const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxz45_g6ZzsFxMX8dS6Jb0bdu6s5lxSnUd6gcPXuAgT2Jnx8kqcHN04TWYXeIUu3Bvm/exec';
+    const STORAGE_KEY = 'laptop_stock_dashboard_v1';
+
+    const defaultItems = [
+        { id: 'LP-1', brand: 'Apple', model: 'MacBook Air M3 13"', specs: 'Apple M3 / 16GB / 512GB SSD', price: 1199, qty: 5, condition: 'ថ្មី (New)', note: 'ធានា 1 ឆ្នាំ ពណ៌ Midnight' },
+        { id: 'LP-2', brand: 'ASUS', model: 'Zenbook 14 OLED', specs: 'Ryzen 7 / 16GB / 512GB SSD', price: 899, qty: 2, condition: 'ថ្មី (New)', note: 'អេក្រង់ OLED ច្បាស់' },
+        { id: 'LP-3', brand: 'Dell', model: 'XPS 13 9340', specs: 'Core Ultra 7 / 16GB / 1TB SSD', price: 1350, qty: 4, condition: 'ថ្មី (New)', note: 'ស្រាល ងាយស្រួលយកតាមខ្លួន' },
+        { id: 'LP-4', brand: 'Lenovo', model: 'ThinkPad X1 Carbon', specs: 'Core i7 / 16GB / 512GB SSD', price: 720, qty: 0, condition: 'មួយទឹក (Used)', note: 'ស្អាត 98% ថ្មល្អ' }
+    ];
+
+    let inventory = loadLocalInventory();
+
+    function loadLocalInventory() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) return parsed;
+            }
+        } catch (e) {}
+        return [...defaultItems];
+    }
+
+    function saveToStorage() {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(inventory));
+    }
+
+    async function syncToSheet() {
+        saveToStorage();
+        try {
+            const body = new URLSearchParams({
+                action: 'saveAll',
+                items: JSON.stringify(inventory)
+            });
+            const res = await fetch(APPS_SCRIPT_URL, { method: 'POST', body });
+            const data = await res.json();
+            if (!data.ok) throw new Error(data.error || 'Save failed');
+        } catch (err) {
+            showToast('រក្សាក្នុង Browser បាន តែ Sync Sheet មិនទាន់បាន');
+        }
+    }
+
+    async function loadFromSheet() {
+        try {
+            const res = await fetch(`${APPS_SCRIPT_URL}?action=list`);
+            const data = await res.json();
+            if (data && Array.isArray(data.items) && data.items.length > 0) {
+                inventory = data.items;
+                saveToStorage();
+                updateKPIs();
+                renderCards();
+            }
+        } catch (err) {
+            // បន្តប្រើទិន្នន័យក្នុង localStorage ប្រសិនបើគ្មានអ៊ីនធឺណិត ឬ Sheet មិនទាន់មានទិន្នន័យ
+        }
+    }
+
+    function showToast(msg) {
+        const toast = document.getElementById('toast');
+        toast.textContent = msg;
+        toast.classList.remove('hidden');
+        clearTimeout(window._toastTimer);
+        window._toastTimer = setTimeout(() => toast.classList.add('hidden'), 2500);
+    }
+
+    function getStatus(qty) {
+        if (qty <= 0) return { code: 'OUT_OF_STOCK', label: 'អស់ស្តុក', cls: 'bg-rose-100 text-rose-700' };
+        if (qty <= 2) return { code: 'LOW_STOCK', label: 'ជិតអស់', cls: 'bg-amber-100 text-amber-700' };
+        return { code: 'IN_STOCK', label: 'មានស្តុក', cls: 'bg-emerald-100 text-emerald-700' };
+    }
+
+    function updateKPIs() {
+        const totalModels = inventory.length;
+        const totalQty = inventory.reduce((s, i) => s + Number(i.qty || 0), 0);
+        const totalValue = inventory.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.price || 0)), 0);
+        const alertCount = inventory.filter(i => Number(i.qty || 0) <= 2).length;
+
+        document.getElementById('kpiModels').textContent = totalModels;
+        document.getElementById('kpiQty').textContent = totalQty + ' គ្រឿង';
+        document.getElementById('kpiValue').textContent = '$' + totalValue.toLocaleString();
+        document.getElementById('kpiAlert').textContent = alertCount;
+    }
+
+    function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, m => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[m]));
+    }
+
+    function renderCards() {
+        const q = document.getElementById('searchInput').value.trim().toLowerCase();
+        const statusFilter = document.getElementById('statusFilter').value;
+        const grid = document.getElementById('cardGrid');
+
+        const filtered = inventory.filter(item => {
+            const matchText = !q
+                || String(item.brand || '').toLowerCase().includes(q)
+                || String(item.model || '').toLowerCase().includes(q)
+                || String(item.specs || '').toLowerCase().includes(q)
+                || String(item.note || '').toLowerCase().includes(q);
+            const st = getStatus(Number(item.qty || 0)).code;
+            const matchStatus = statusFilter === 'ALL' || st === statusFilter;
+            return matchText && matchStatus;
+        });
+
+        if (filtered.length === 0) {
+            grid.innerHTML = `
+                <div class="col-span-full bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-slate-500">
+                    <p class="font-medium mb-1">មិនមាន Laptop ត្រូវនឹងការស្វែងរកទេ</p>
+                    <p class="text-xs">សាកល្បងប្តូរពាក្យស្វែងរក ឬចុច «បន្ថែម Laptop ថ្មី»</p>
+                </div>
+            `;
+            return;
+        }
+
+        grid.innerHTML = filtered.map(item => {
+            const st = getStatus(Number(item.qty || 0));
+            const price = Number(item.price || 0);
+            const qty = Number(item.qty || 0);
+
+            return `
+                <article class="bg-white rounded-2xl border border-slate-100 shadow-sm p-5 flex flex-col justify-between card-hover">
+                    <div>
+                        <div class="flex items-start justify-between gap-2 mb-3">
+                            <div>
+                                <span class="text-xs font-semibold uppercase tracking-wide text-indigo-600">${escapeHtml(item.brand)}</span>
+                                <h3 class="text-lg font-bold text-slate-900 leading-snug">${escapeHtml(item.model)}</h3>
+                            </div>
+                            <span class="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-full ${st.cls}">${st.label}</span>
+                        </div>
+                        <div class="bg-slate-50 rounded-xl p-3 mb-3 text-xs text-slate-700 space-y-1">
+                            <p class="flex items-center gap-1.5"><i data-lucide="cpu" class="w-3.5 h-3.5 text-slate-400"></i> ${escapeHtml(item.specs)}</p>
+                            <p class="flex items-center gap-1.5"><i data-lucide="tag" class="w-3.5 h-3.5 text-slate-400"></i> ${escapeHtml(item.condition)}</p>
+                        </div>
+                        ${item.note ? `<p class="text-xs text-slate-500 mb-3">${escapeHtml(item.note)}</p>` : ''}
+                    </div>
+
+                    <div class="pt-3 border-t border-slate-100 space-y-3">
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <p class="text-[11px] text-slate-400">តម្លៃឯកតា</p>
+                                <p class="text-xl font-bold text-slate-900">$${price.toLocaleString()}</p>
+                            </div>
+                            <div class="inline-flex items-center gap-2 bg-slate-100 rounded-xl p-1">
+                                <button onclick="changeQty('${item.id}', -1)" class="w-8 h-8 rounded-lg bg-white hover:bg-slate-200 font-bold text-slate-700 shadow-sm transition">-</button>
+                                <span class="w-8 text-center font-bold text-sm">${qty}</span>
+                                <button onclick="changeQty('${item.id}', 1)" class="w-8 h-8 rounded-lg bg-white hover:bg-slate-200 font-bold text-slate-700 shadow-sm transition">+</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button onclick="editItem('${item.id}')" class="flex-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+                                <i data-lucide="edit-3" class="w-3.5 h-3.5"></i> កែសម្រួល
+                            </button>
+                            <button onclick="deleteItem('${item.id}')" class="px-3.5 bg-rose-50 hover:bg-rose-100 text-rose-600 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition">
+                                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> លុប
+                            </button>
+                        </div>
+                    </div>
+                </article>
+            `;
+        }).join('');
+
+        lucide.createIcons();
+    }
+
+    function changeQty(id, delta) {
+        const item = inventory.find(i => i.id === id);
+        if (!item) return;
+        item.qty = Math.max(0, Number(item.qty || 0) + delta);
+        updateKPIs();
+        renderCards();
+        syncToSheet();
+    }
+
+    function openModal() {
+        document.getElementById('modalTitle').textContent = 'បន្ថែម Laptop ថ្មី';
+        document.getElementById('editId').value = '';
+        document.getElementById('laptopForm').reset();
+        const modal = document.getElementById('modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    }
+
+    function closeModal() {
+        const modal = document.getElementById('modal');
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+    }
+
+    function editItem(id) {
+        const item = inventory.find(i => i.id === id);
+        if (!item) return;
+        document.getElementById('modalTitle').textContent = 'កែសម្រួល Laptop';
+        document.getElementById('editId').value = item.id;
+        document.getElementById('brand').value = item.brand;
+        document.getElementById('model').value = item.model;
+        document.getElementById('specs').value = item.specs;
+        document.getElementById('price').value = item.price;
+        document.getElementById('qty').value = item.qty;
+        document.getElementById('condition').value = item.condition;
+        document.getElementById('note').value = item.note || '';
+        const modal = document.getElementById('modal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    }
+
+    function saveLaptop(event) {
+        event.preventDefault();
+        const editId = document.getElementById('editId').value;
+        const entry = {
+            id: editId || ('LP-' + Date.now()),
+            brand: document.getElementById('brand').value.trim(),
+            model: document.getElementById('model').value.trim(),
+            specs: document.getElementById('specs').value.trim(),
+            price: Math.max(0, Number(document.getElementById('price').value || 0)),
+            qty: Math.max(0, Number(document.getElementById('qty').value || 0)),
+            condition: document.getElementById('condition').value,
+            note: document.getElementById('note').value.trim()
+        };
+
+        if (editId) {
+            const idx = inventory.findIndex(i => i.id === editId);
+            if (idx !== -1) inventory[idx] = entry;
+            showToast('បានកែសម្រួលទិន្នន័យរួចរាល់!');
+        } else {
+            inventory.unshift(entry);
+            showToast('បានបន្ថែម Laptop ថ្មីរួចរាល់!');
+        }
+
+        updateKPIs();
+        renderCards();
+        closeModal();
+        syncToSheet();
+    }
+
+    function deleteItem(id) {
+        const item = inventory.find(i => i.id === id);
+        if (!item) return;
+        if (!confirm('តើអ្នកពិតជាចង់លុប ' + item.brand + ' ' + item.model + ' មែនទេ?')) return;
+        inventory = inventory.filter(i => i.id !== id);
+        updateKPIs();
+        renderCards();
+        syncToSheet();
+        showToast('បានលុបរួចរាល់!');
+    }
+
+    function exportJSON() {
+        const blob = new Blob([JSON.stringify(inventory, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'laptop-inventory-backup.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('បានទាញយកឯកសារ Backup JSON!');
+    }
+
+    function importJSON(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = e => {
+            try {
+                const data = JSON.parse(e.target.result);
+                if (!Array.isArray(data)) throw new Error('Invalid format');
+                inventory = data;
+                updateKPIs();
+                renderCards();
+                syncToSheet();
+                showToast('បាននាំចូលទិន្នន័យដោយជោគជ័យ!');
+            } catch (err) {
+                alert('ឯកសារ JSON មិនត្រឹមត្រូវទេ!');
+            }
+        };
+        reader.readAsText(file);
+        event.target.value = '';
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+        lucide.createIcons();
+        updateKPIs();
+        renderCards();
+        loadFromSheet();
+    });
+</script>
